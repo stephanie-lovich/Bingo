@@ -1,0 +1,146 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0f1220">
+<meta name="description" content="Photograph a paper bingo card, then let your phone listen for called numbers and daub it for you.">
+<title>Bingo Caller</title>
+<link rel="manifest" href="manifest.webmanifest">
+<link rel="icon" href="icons/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="icons/icon-192.png">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<header class="appbar">
+  <button class="iconbtn" id="btn-back" hidden aria-label="Back">&#8592;</button>
+  <h1 id="appbar-title">Bingo</h1>
+  <button class="iconbtn" id="btn-help" aria-label="Help">?</button>
+</header>
+
+<main>
+
+<!-- ───────────────────────── Cards list ───────────────────────── -->
+<section class="screen" id="screen-cards" data-title="My cards">
+  <div id="card-list" class="card-list"></div>
+  <p class="empty" id="cards-empty">No cards yet. Take a photo of a paper bingo card to get started.</p>
+  <div class="actions stacked">
+    <button class="primary big" id="btn-new-photo">📷 Scan a card</button>
+    <button class="ghost" id="btn-new-manual">Type a card in by hand</button>
+  </div>
+</section>
+
+<!-- ───────────────────────── Capture ───────────────────────── -->
+<section class="screen" id="screen-capture" data-title="Take a photo" hidden>
+  <ol class="tips">
+    <li>Lay the card flat in good light.</li>
+    <li>Fill the frame with the card and shoot straight on.</li>
+    <li>Avoid shadows and glare across the numbers.</li>
+  </ol>
+  <label class="primary big filebtn">
+    📷 Take photo
+    <input type="file" id="file-camera" accept="image/*" capture="environment">
+  </label>
+  <label class="ghost filebtn">
+    Choose an existing photo
+    <input type="file" id="file-library" accept="image/*">
+  </label>
+</section>
+
+<!-- ───────────────────────── Crop / corners ───────────────────────── -->
+<section class="screen" id="screen-crop" data-title="Line up the grid" hidden>
+  <p class="hint">Drag the four dots to the corners of the <strong>5&times;5 block of numbers</strong>. Leave the B&nbsp;I&nbsp;N&nbsp;G&nbsp;O header outside.</p>
+  <div class="cropwrap">
+    <canvas id="crop-canvas"></canvas>
+  </div>
+  <div class="actions">
+    <button class="ghost" id="btn-rotate">↻ Rotate</button>
+    <button class="ghost" id="btn-reset-corners">Reset dots</button>
+    <button class="primary" id="btn-scan">Scan numbers</button>
+  </div>
+  <div class="progress" id="ocr-progress" hidden>
+    <div class="bar"><div class="fill" id="ocr-fill"></div></div>
+    <p id="ocr-status">Starting…</p>
+  </div>
+</section>
+
+<!-- ───────────────────────── Verify ───────────────────────── -->
+<section class="screen" id="screen-verify" data-title="Check the numbers" hidden>
+  <p class="hint" id="verify-hint">Tap any square to fix it. Squares the scan wasn't sure about are outlined.</p>
+  <div class="gridhead"><span>B</span><span>I</span><span>N</span><span>G</span><span>O</span></div>
+  <div class="grid" id="verify-grid"></div>
+  <ul class="issues" id="verify-issues"></ul>
+  <div class="actions">
+    <button class="ghost" id="btn-rescan">Retake photo</button>
+    <button class="primary" id="btn-save-card">Save card</button>
+  </div>
+</section>
+
+<!-- ───────────────────────── Play ───────────────────────── -->
+<section class="screen" id="screen-play" data-title="Playing" hidden>
+  <div class="banner" id="win-banner" hidden></div>
+
+  <div class="gridhead"><span>B</span><span>I</span><span>N</span><span>G</span><span>O</span></div>
+  <div class="grid play" id="play-grid"></div>
+
+  <div class="listenbox">
+    <button class="listen" id="btn-listen" aria-pressed="false">
+      <span class="dot"></span>
+      <span id="listen-label">Start listening</span>
+    </button>
+    <p class="heard" id="heard">Tap start, then let the caller talk. You can also tap squares yourself.</p>
+  </div>
+
+  <div class="manual">
+    <input type="number" id="manual-number" inputmode="numeric" min="1" max="75" placeholder="Enter a called number">
+    <button class="ghost" id="btn-manual-add">Call it</button>
+  </div>
+
+  <details class="called">
+    <summary>Called numbers (<span id="called-count">0</span>)</summary>
+    <div id="called-list" class="called-list"></div>
+    <div class="actions">
+      <button class="ghost" id="btn-undo">Undo last call</button>
+      <button class="ghost danger" id="btn-new-game">New game</button>
+    </div>
+  </details>
+</section>
+
+</main>
+
+<dialog id="help-dialog">
+  <h2>How it works</h2>
+  <ol>
+    <li><strong>Scan</strong> your paper card once. Fix anything the scan got wrong — it only takes a moment and it saves you all game.</li>
+    <li><strong>Start listening.</strong> The app watches for calls like &ldquo;B&nbsp;12&rdquo;, &ldquo;under the O, sixty-eight&rdquo; or just &ldquo;forty-seven&rdquo; and daubs your card.</li>
+    <li>It shouts <strong>BINGO</strong> when a line completes.</li>
+  </ol>
+  <p class="small">Missed one? Tap the square, or type the number in. Speech recognition needs a network connection and the mic runs only while you're on this screen.</p>
+  <p class="small" id="help-support"></p>
+  <form method="dialog"><button class="primary">Got it</button></form>
+</dialog>
+
+<dialog id="pad-dialog">
+  <h2 id="pad-title">Number</h2>
+  <output id="pad-value">—</output>
+  <p class="small" id="pad-range"></p>
+  <div class="pad">
+    <button data-k="1">1</button><button data-k="2">2</button><button data-k="3">3</button>
+    <button data-k="4">4</button><button data-k="5">5</button><button data-k="6">6</button>
+    <button data-k="7">7</button><button data-k="8">8</button><button data-k="9">9</button>
+    <button data-k="clear" class="wide">Clear</button><button data-k="0">0</button><button data-k="del">⌫</button>
+  </div>
+  <div class="actions">
+    <button class="ghost" id="pad-cancel">Cancel</button>
+    <button class="primary" id="pad-ok">OK</button>
+  </div>
+</dialog>
+
+<div id="toast" class="toast" hidden></div>
+
+<script type="module" src="js/app.js"></script>
+</body>
+</html>
