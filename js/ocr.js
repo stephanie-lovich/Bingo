@@ -7,7 +7,8 @@
  * never pays for it. If the local copy is missing, the CDN is tried instead.
  */
 
-import { isFreeSpace } from './card.js';
+import { isFreeSpace, orientationScore, COLUMNS, COLUMN_RANGES } from './card.js';
+import { rotate90 } from './geometry.js';
 
 const VERSION = '5.1.1';
 
@@ -96,6 +97,54 @@ function otsuThreshold(grey) {
 }
 
 /**
+ * How strongly each pixel reads as print rather than paper.
+ *
+ * Shop-bought bingo cards are printed in orange, red, purple, green or blue,
+ * not black, so plain brightness is a weak signal — mid-orange is far from
+ * dark. Paper is the one thing that is both bright and colourless, so a pixel
+ * counts as ink when it is dark *or* saturated, whichever is stronger. That
+ * covers black print and every coloured card with one measure.
+ */
+function inkScore(data, count) {
+  const score = new Uint8Array(count);
+
+  for (let i = 0; i < count; i++) {
+    const p = i * 4;
+    const r = data[p];
+    const g = data[p + 1];
+    const b = data[p + 2];
+
+    const value = Math.max(r, g, b);
+    const min = Math.min(r, g, b);
+    const saturation = value === 0 ? 0 : ((value - min) / value) * 255;
+
+    score[i] = Math.max(255 - value, saturation) | 0;
+  }
+
+  return score;
+}
+
+/**
+ * Fraction of the middle of the square that is covered in ink. Digits leave
+ * most of the square as paper; a chip or dauber blots nearly all of it.
+ */
+function centreCoverage(ink, side) {
+  const from = Math.round(side * 0.15);
+  const to = side - from;
+  let covered = 0;
+  let total = 0;
+
+  for (let y = from; y < to; y++) {
+    for (let x = from; x < to; x++) {
+      total++;
+      covered += ink[y * side + x];
+    }
+  }
+
+  return total === 0 ? 0 : covered / total;
+}
+
+/**
  * Clears every run of ink connected to the edge of the crop — on a bingo card
  * that's the printed rule lines. Mutates `ink` in place.
  */
@@ -149,24 +198,16 @@ export function prepareCell(warped, row, col, { inset = 0.06, target = 96 } = {}
   const image = ctx.getImageData(0, 0, side, side);
   const data = image.data;
 
-  const grey = new Uint8Array(side * side);
-  for (let i = 0; i < grey.length; i++) {
-    const p = i * 4;
-    grey[i] = (data[p] * 0.299 + data[p + 1] * 0.587 + data[p + 2] * 0.114) | 0;
-  }
-
-  const threshold = otsuThreshold(grey);
-
-  // Paper is whatever most of the cell is made of, which holds whether the
-  // card is printed dark-on-light or light-on-dark.
-  let below = 0;
-  for (const value of grey) if (value <= threshold) below++;
-  const inkIsDark = below <= grey.length / 2;
+  const score = inkScore(data, side * side);
+  const threshold = otsuThreshold(score);
 
   const ink = new Uint8Array(side * side);
-  for (let i = 0; i < ink.length; i++) {
-    ink[i] = (inkIsDark ? grey[i] <= threshold : grey[i] > threshold) ? 1 : 0;
-  }
+  for (let i = 0; i < ink.length; i++) ink[i] = score[i] > threshold ? 1 : 0;
+
+  // A plastic chip sitting on the square hides the number completely. Measure
+  // before the grid lines are erased, and look at the middle of the square so
+  // the printed rules don't count toward the coverage.
+  if (centreCoverage(ink, side) > 0.45) return { canvas: null, empty: false, covered: true };
 
   // Whatever is still touching the edge of the crop is the printed grid line,
   // not a digit, so flood it away. Keeping the inset small and erasing the
@@ -192,7 +233,7 @@ export function prepareCell(warped, row, col, { inset = 0.06, target = 96 } = {}
   }
 
   // Nothing but paper — an empty square.
-  if (maxX < 0) return { canvas: null, empty: true };
+  if (maxX < 0) return { canvas: null, empty: true, covered: false };
 
   const boxWidth = maxX - minX + 1;
   const boxHeight = maxY - minY + 1;
@@ -236,7 +277,7 @@ export function prepareCell(warped, row, col, { inset = 0.06, target = 96 } = {}
   outCtx.imageSmoothingQuality = 'high';
   outCtx.drawImage(stage, margin, margin, drawWidth, drawHeight);
 
-  return { canvas: out, empty: false };
+  return { canvas: out, empty: false, covered: false };
 }
 
 /** Keeps only digits, and rejects readings that can't be a bingo number. */
@@ -247,12 +288,95 @@ function cleanReading(text) {
   return value >= 1 && value <= 75 ? value : null;
 }
 
+/** Reads one prepared square, with a second go in single-character mode. */
+async function readOne(worker, canvas) {
+  const { data } = await worker.recognize(canvas);
+  let value = cleanReading(data.text);
+  let score = data.confidence || 0;
+
+  if (value === null) {
+    await worker.setParameters({ tessedit_pageseg_mode: '10' });
+    const retry = await worker.recognize(canvas);
+    value = cleanReading(retry.data.text);
+    score = value === null ? 0 : (retry.data.confidence || 0) * 0.9;
+    await worker.setParameters({ tessedit_pageseg_mode: '8' });
+  }
+
+  return { value, score };
+}
+
+/** Reads all 25 squares of one image. */
+async function readGrid(worker, warped, onProgress, offset = 0, total = 25) {
+  const cells = Array.from({ length: 5 }, () => Array(5).fill(null));
+  const confidence = Array.from({ length: 5 }, () => Array(5).fill(0));
+  const covered = Array.from({ length: 5 }, () => Array(5).fill(false));
+
+  let done = 0;
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 5; col++) {
+      if (isFreeSpace(row, col)) {
+        confidence[row][col] = 100;
+        done++;
+        onProgress(offset + done, total, 'Free space');
+        continue;
+      }
+
+      const cell = prepareCell(warped, row, col);
+      covered[row][col] = cell.covered;
+
+      if (!cell.empty && cell.canvas) {
+        const { value, score } = await readOne(worker, cell.canvas);
+        cells[row][col] = value;
+        confidence[row][col] = value === null ? 0 : score;
+      }
+
+      done++;
+      onProgress(offset + done, total, cell.covered
+        ? `Square ${done} is under a chip…`
+        : `Reading square ${done} of 25…`);
+    }
+  }
+
+  return { cells, confidence, covered };
+}
+
+// Squares in the G and O columns. Their ranges are 46-60 and 61-75, so a
+// misread of a sideways digit — which is nearly always a single digit — can't
+// land inside them by accident. That makes them a cheap orientation probe.
+const PROBE_CELLS = [[0, 4], [1, 4], [3, 4], [4, 4], [0, 3], [4, 3]];
+
+/** How many probe squares read as a number that could sit in that column. */
+async function probeOrientation(worker, warped) {
+  let hits = 0;
+
+  for (const [row, col] of PROBE_CELLS) {
+    const cell = prepareCell(warped, row, col);
+    if (cell.empty || cell.covered || !cell.canvas) continue;
+
+    const { value } = await readOne(worker, cell.canvas);
+    if (value === null) continue;
+
+    const [lo, hi] = COLUMN_RANGES[COLUMNS[col]];
+    if (value >= lo && value <= hi) hits++;
+  }
+
+  return hits;
+}
+
+/** Score above which a grid is clearly the right way up. */
+const ORIENTED = 16;
+
 /**
- * Reads all 25 squares.
+ * Reads all 25 squares, working out which way up the card was held.
+ *
+ * A card photographed sideways has sideways digits, which Tesseract cannot
+ * read at all — so the image itself has to be turned before anything is
+ * legible. An upright card costs nothing extra: the rotations are only tried
+ * when the first pass comes back looking like nonsense.
  *
  * @param {HTMLCanvasElement} warped square, straight-on image of the grid
  * @param {(done:number, total:number, note:string) => void} [onProgress]
- * @returns {Promise<{cells:(number|null)[][], confidence:number[][]}>}
+ * @returns {Promise<{cells, confidence, covered, turns:number}>}
  */
 export async function readCard(warped, onProgress = () => {}) {
   onProgress(0, 25, 'Loading the number reader…');
@@ -270,9 +394,6 @@ export async function readCard(warped, onProgress = () => {}) {
     },
   });
 
-  const cells = Array.from({ length: 5 }, () => Array(5).fill(null));
-  const confidence = Array.from({ length: 5 }, () => Array(5).fill(0));
-
   try {
     await worker.setParameters({
       tessedit_char_whitelist: '0123456789',
@@ -281,44 +402,41 @@ export async function readCard(warped, onProgress = () => {}) {
       classify_bln_numeric_mode: '1',
     });
 
-    let done = 0;
-    for (let row = 0; row < 5; row++) {
-      for (let col = 0; col < 5; col++) {
-        if (isFreeSpace(row, col)) {
-          confidence[row][col] = 100;
-          done++;
-          onProgress(done, 25, 'Free space');
-          continue;
-        }
+    let result = await readGrid(worker, warped, onProgress);
+    if (orientationScore(result.cells) >= ORIENTED) return { ...result, turns: 0 };
 
-        const { canvas, empty } = prepareCell(warped, row, col);
-        if (!empty && canvas) {
-          const { data } = await worker.recognize(canvas);
-          let value = cleanReading(data.text);
-          let score = data.confidence || 0;
+    // Nothing sensible came back. Probe the other three ways up before paying
+    // for another full pass.
+    onProgress(25, 50, 'Card may be sideways — checking…');
+    let bestTurns = 0;
+    let bestHits = await probeOrientation(worker, warped);
+    let bestImage = warped;
 
-          // A lone digit sometimes needs the single-character mode.
-          if (value === null) {
-            await worker.setParameters({ tessedit_pageseg_mode: '10' });
-            const retry = await worker.recognize(canvas);
-            value = cleanReading(retry.data.text);
-            score = value === null ? 0 : (retry.data.confidence || 0) * 0.9;
-            await worker.setParameters({ tessedit_pageseg_mode: '8' });
-          }
-
-          cells[row][col] = value;
-          confidence[row][col] = value === null ? 0 : score;
-        }
-
-        done++;
-        onProgress(done, 25, `Reading square ${done} of 25…`);
+    for (let turns = 1; turns < 4; turns++) {
+      const rotated = rotate90(warped, turns);
+      const hits = await probeOrientation(worker, rotated);
+      onProgress(25 + turns * 3, 50, 'Card may be sideways — checking…');
+      if (hits > bestHits) {
+        bestHits = hits;
+        bestTurns = turns;
+        bestImage = rotated;
       }
     }
+
+    if (bestTurns === 0 || bestHits < 2) return { ...result, turns: 0 };
+
+    onProgress(37, 50, 'Turning the card the right way up…');
+    const rotatedRead = await readGrid(worker, bestImage, onProgress, 37, 62);
+
+    // Only keep the turn if it genuinely reads better.
+    if (orientationScore(rotatedRead.cells) > orientationScore(result.cells)) {
+      result = rotatedRead;
+      return { ...result, turns: bestTurns };
+    }
+    return { ...result, turns: 0 };
   } finally {
     await worker.terminate();
   }
-
-  return { cells, confidence };
 }
 
 export { loadTesseract };

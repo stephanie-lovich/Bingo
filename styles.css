@@ -144,6 +144,7 @@ button:disabled { opacity: .45; cursor: default; }
 .cell.unsure { border-color: var(--warn); }
 .cell.bad { border-color: var(--bad); color: var(--bad); }
 .cell.blank { border-style: dashed; color: var(--muted); }
+.cell.chip { border-color: var(--accent); color: var(--accent); font-size: 20px; }
 
 .grid.play .cell.marked {
   background: var(--accent);

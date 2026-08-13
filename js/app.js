@@ -120,6 +120,7 @@ $('btn-new-photo').addEventListener('click', () => showScreen('screen-capture'))
 $('btn-new-manual').addEventListener('click', () => {
   ocrCells = emptyCells();
   ocrConfidence = null;
+  ocrCovered = null;
   showScreen('screen-verify');
   renderVerifyGrid();
 });
@@ -356,6 +357,7 @@ $('btn-reset-corners').addEventListener('click', () => {
 
 let ocrCells = emptyCells();
 let ocrConfidence = null;
+let ocrCovered = null;   // squares hidden under a chip when the photo was taken
 
 $('btn-scan').addEventListener('click', async () => {
   if (!photo) return;
@@ -367,12 +369,19 @@ $('btn-scan').addEventListener('click', async () => {
 
   try {
     const warped = warpToSquare(photo, corners, 900);
-    const { cells, confidence } = await readCard(warped, setProgress);
+    // readCard turns the image itself if the card was held sideways, so what
+    // comes back is already the right way up.
+    const { cells, confidence, covered, turns } = await readCard(warped, setProgress);
     ocrCells = cells;
     ocrConfidence = confidence;
+    ocrCovered = covered;
 
     const found = cells.flat().filter((v) => v !== null).length;
-    toast(found >= 20
+    const chips = covered.flat().filter(Boolean).length;
+
+    if (turns) toast('Card was sideways — turned it the right way up.');
+    else if (chips) toast(`${chips} square${chips === 1 ? '' : 's'} hidden under chips — tap to fill in.`);
+    else toast(found >= 20
       ? `Read ${found} of 24 numbers. Check them over.`
       : `Only read ${found} numbers — fill in the rest by tapping.`);
 
@@ -383,6 +392,7 @@ $('btn-scan').addEventListener('click', async () => {
     toast(error.message || 'The scan failed. You can type the card in instead.');
     ocrCells = emptyCells();
     ocrConfidence = null;
+    ocrCovered = null;
     showScreen('screen-verify');
     renderVerifyGrid();
   } finally {
@@ -423,8 +433,10 @@ function renderVerifyGrid() {
         cell.disabled = true;
       } else {
         const value = ocrCells[row][col];
-        cell.textContent = value === null ? '·' : String(value);
+        const isCovered = Boolean(ocrCovered?.[row][col]);
+        cell.textContent = value === null ? (isCovered ? '⬤' : '·') : String(value);
         if (flagged.has(`${row},${col}`)) cell.classList.add('bad');
+        else if (isCovered && value === null) cell.classList.add('chip');
         else if (value === null) cell.classList.add('blank');
         else if (ocrConfidence && ocrConfidence[row][col] < 70) cell.classList.add('unsure');
 
@@ -451,11 +463,18 @@ function renderVerifyGrid() {
 
   // One line of encouragement beats twenty-four identical complaints.
   if (blanks.length) {
+    const chips = blanks.filter((i) => ocrCovered?.[i.row][i.col]).length;
     const li = document.createElement('li');
     li.className = 'todo';
-    li.textContent = blanks.length === 24
-      ? 'Tap each square to type in your card.'
-      : `${blanks.length} square${blanks.length === 1 ? '' : 's'} still to fill in.`;
+
+    if (blanks.length === 24) {
+      li.textContent = 'Tap each square to type in your card.';
+    } else if (chips === blanks.length) {
+      li.textContent = `${chips} square${chips === 1 ? '' : 's'} covered by a chip — ` +
+        'tap to type the number. They\'ll start daubed.';
+    } else {
+      li.textContent = `${blanks.length} square${blanks.length === 1 ? '' : 's'} still to fill in.`;
+    }
     list.append(li);
   }
 
@@ -470,9 +489,26 @@ $('btn-save-card').addEventListener('click', () => {
 
   const count = loadCards().length + 1;
   const card = createCard(ocrCells, `Card ${count}`);
+
+  // Chips on the card when it was photographed are daubs already made.
+  let carried = 0;
+  if (ocrCovered) {
+    for (let row = 0; row < 5; row++) {
+      for (let col = 0; col < 5; col++) {
+        if (!ocrCovered[row][col] || isFreeSpace(row, col)) continue;
+        const value = card.cells[row][col];
+        if (value === null) continue;
+        card.marks[row][col] = true;
+        card.called.push(value);
+        carried++;
+      }
+    }
+  }
+
   upsertCard(card);
   photo = null;
   openCard(card);
+  if (carried) toast(`Started with ${carried} square${carried === 1 ? '' : 's'} daubed from your chips.`);
 });
 
 /* ── Number pad ────────────────────────────────────────────── */

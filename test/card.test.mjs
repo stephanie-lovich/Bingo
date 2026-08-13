@@ -4,7 +4,7 @@ import assert from 'node:assert/strict';
 import {
   createCard, validateCells, callNumber, undoLastCall, resetGame,
   winningLines, isBlackout, columnIndexForNumber, letterForNumber,
-  emptyCells, newMarks,
+  emptyCells, newMarks, orientationScore,
 } from '../js/card.js';
 
 /** A valid card: column c holds c*15 + 1 .. c*15 + 5 down the rows. */
@@ -53,6 +53,24 @@ test('flags duplicates and blanks', () => {
 test('the free space starts daubed and is never an issue', () => {
   assert.equal(newMarks()[2][2], true);
   assert.deepEqual(validateCells(sampleCells()), []);
+});
+
+test('orientation scoring rewards the upright reading', () => {
+  const upright = sampleCells();
+  assert.equal(orientationScore(upright), 24);
+
+  // The same card read a quarter turn out: every column holds numbers from
+  // some other column's range.
+  const sideways = Array.from({ length: 5 }, (_, row) =>
+    Array.from({ length: 5 }, (_, col) => upright[4 - col][row]));
+  assert.ok(orientationScore(sideways) < 8, `sideways scored ${orientationScore(sideways)}`);
+});
+
+test('orientation scoring ignores squares that could not be read', () => {
+  const cells = sampleCells();
+  cells[0][0] = null;
+  cells[1][1] = null;
+  assert.equal(orientationScore(cells), 22);
 });
 
 test('calling a number daubs it', () => {

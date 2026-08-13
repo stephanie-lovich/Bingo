@@ -128,6 +128,20 @@ export function allLines() {
   return lines;
 }
 
+/** How many numbers sit in a column whose printed range they could belong to. */
+export function orientationScore(cells) {
+  let score = 0;
+  for (let row = 0; row < 5; row++) {
+    for (let col = 0; col < 5; col++) {
+      const value = cells[row]?.[col];
+      if (!Number.isInteger(value)) continue;
+      const [lo, hi] = COLUMN_RANGES[COLUMNS[col]];
+      if (value >= lo && value <= hi) score++;
+    }
+  }
+  return score;
+}
+
 /** Stable identity for a line, so two snapshots can be compared. */
 function lineKey(line) {
   return `${line.type}:${line.index}`;

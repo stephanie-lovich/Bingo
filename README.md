@@ -20,6 +20,26 @@ your phone's browser, add it to your home screen, and it behaves like an app.
 Missed a call? Tap the square, or type the number in. Nothing depends on the
 microphone working.
 
+### What the scanner copes with
+
+Shop-bought cards aren't black print on white paper, so the scanner is built
+around what they actually look like:
+
+- **Coloured print.** Cards come in orange, blue, red, purple and green. A pixel
+  counts as ink when it's dark *or* saturated, whichever is stronger, since
+  paper is the one thing that's both bright and colourless. Plain brightness
+  would barely separate mid-orange from white.
+- **Cards held sideways.** A sideways card has sideways digits, which the OCR
+  engine can't read at all — so the image itself is turned, not the result. The
+  first pass is scored against the ranges printed under B I N G O; if it comes
+  back as nonsense, the other three ways up are probed using the G and O columns
+  (a misread single digit can't land in 46–75 by accident) and the best one is
+  read again. An upright card pays nothing for this.
+- **Chips already on the board.** A square blotted out by a plastic chip can't
+  be read, so instead of inventing a number the app marks it as covered and asks
+  you to type it in — then starts the game with those squares daubed, because
+  the chips are daubs you'd already made.
+
 ### What the listener understands
 
 Callers say the same number half a dozen ways, so the parser handles:
@@ -88,28 +108,48 @@ js/app.js             screen flow and UI wiring
 vendor/               Tesseract engine and English model (see below)
 tools/make-icons.py   regenerates the PWA icons
 tools/vendor-ocr.sh   refetches vendor/
-test/                 unit tests + a browser end-to-end run
+test/fixtures.mjs     synthetic cards: colours, rotations, chips
+test/driver.mjs       shared browser driving for the scan flow
+test/scan-cards.mjs   scan accuracy across card variants
+test/e2e.mjs          browser run of the whole flow
 ```
 
 ## Tests
 
 ```sh
-npm test               # 35 unit tests: parsing, card rules, homography
-node test/e2e.mjs      # browser run: needs `npm start` in another terminal
+npm test                  # 37 unit tests: parsing, card rules, homography
+node test/e2e.mjs         # browser run: scan a card, then play a game
+node test/scan-cards.mjs  # scan accuracy across colours, rotations, chips
 ```
 
-The end-to-end run renders two synthetic bingo cards — one flat, one drawn at an
-angle to imitate a photo taken from off to one side — pushes both through the
-real scan flow, and checks the numbers that come out. It then plays a game,
-feeding transcripts through a stubbed Web Speech API. It needs Playwright's
+Both browser runs need `npm start` in another terminal, plus Playwright's
 Chromium:
 
 ```sh
 npm install playwright && npx playwright install chromium
 ```
 
-Current results: 24/25 squares on the flat card, 25/25 on the angled one. The
-verify screen exists because that last square is never guaranteed.
+`test/fixtures.mjs` renders synthetic cards modelled on real ones — coloured
+print on white squares, a coloured border with the BINGO header reversed out of
+it, and translucent chips on the squares already daubed. `scan-cards.mjs` pushes
+nine variants through the real scan flow:
+
+```
+  100%  25/25  orange print, flat
+  100%  25/25  blue print, flat
+  100%  25/25  red print, flat
+  100%  25/25  purple print, flat
+  100%  25/25  green print, flat
+  100%  25/25  orange, sideways (90° left)
+  100%  25/25  blue, sideways (90° right)
+  100%  20/20  orange, chips on 5 squares      chips 5/5
+  100%  20/20  red, sideways + angled + chips  chips 5/5
+```
+
+Squares under a chip are excluded from the score — they're unreadable by
+definition — and counted separately as chips detected. Synthetic cards are
+cleaner than a real phone photo, so treat these as a floor, not a promise: the
+verify screen exists because a real scan will get one wrong sooner or later.
 
 ## Vendored OCR
 
